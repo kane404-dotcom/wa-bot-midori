@@ -1,0 +1,10 @@
+# JANGAN PERNAH di-commit: berisi kunci login WhatsApp
+session/
+session.*/
+.env
+
+node_modules/
+*.log
+index.mjs.*
+index.baru*
+parts/

@@ -1,0 +1,611 @@
+import makeWASocket, {
+  useMultiFileAuthState,
+  downloadMediaMessage,
+  DisconnectReason,
+} from "@whiskeysockets/baileys";
+import pino from "pino";
+import qrcode from "qrcode-terminal";
+import fs from "fs";
+import os from "os";
+import path from "path";
+import { exec, execSync, execFile } from "child_process";
+import { promisify } from "util";
+
+// Admin terdaftar: hanya ID di daftar ini yang boleh memakai fitur admin.
+// ID pertama = pemilik bot (satu-satunya yang boleh restart dan terminal).
+// Tambah admin lewat Termux: sh ~/botwa/tambah-admin.sh ID@lid
+const ADMINS = [
+  "ISI_ID_KAMU@lid",
+  // "1234567890@lid",
+];
+
+const execFileP = promisify(execFile);
+const run = (c) => execSync(c, { timeout: 15000 }).toString().trim();
+const safe = (fn, fb = "-") => { try { return fn(); } catch { return fb; } };
+const isAdminId = (id) => ADMINS.includes(id);
+const bare = (j) => (j || "").replace(/:\d+@/, "@");
+
+const BLOCKED = /(rm\s+(-\w+\s+)*(\/|~|\$HOME|\*)(\s|$)|mkfs|\bdd\s+if=|:\(\)\s*\{|botwa\/session)/i;
+
+process.on("unhandledRejection", (e) => console.error("Rejection:", e));
+process.on("uncaughtException", (e) => console.error("Exception:", e));
+
+// ---------- Helper pesan ----------
+function unwrap(m) {
+  let cur = m;
+  for (let i = 0; i < 3; i++) {
+    const inner =
+      cur?.ephemeralMessage?.message ||
+      cur?.viewOnceMessage?.message ||
+      cur?.viewOnceMessageV2?.message ||
+      cur?.documentWithCaptionMessage?.message;
+    if (!inner) break;
+    cur = inner;
+  }
+  return cur;
+}
+
+// ---------- Status & baterai ----------
+function getStatus() {
+  // Isi kalau mau nama pasaran chipset, misal "MediaTek Helio G81". Kosong = deteksi otomatis.
+  const CHIPSET_NAME = "";
+
+  const props = {};
+  safe(() =>
+    run("getprop").split("\n").forEach((l) => {
+      const m = l.match(/^\[(.+?)\]: \[(.*)\]$/);
+      if (m) props[m[1]] = m[2];
+    })
+  );
+  const prop = (k) => props[k] || "";
+
+  const size = (b) =>
+    b >= 1024 ** 3 ? (b / 1024 ** 3).toFixed(2) + " GB" : (b / 1024 ** 2).toFixed(2) + " MB";
+  const dur = (sec) => {
+    sec = Math.max(0, Math.floor(sec));
+    const d = Math.floor(sec / 86400);
+    const h = Math.floor((sec % 86400) / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const s = sec % 60;
+    return [d && d + "d", (d || h) && h + "h", (d || h || m) && m + "m", s + "s"]
+      .filter(Boolean)
+      .join(" ");
+  };
+
+  // Device, ROM, chipset, kernel
+  const model = prop("ro.product.model") || prop("ro.product.name") || "-";
+  const code = prop("ro.product.device");
+  const device = model + (code ? ` (${code})` : "");
+
+  const romName =
+    ["ro.modversion", "ro.lineage.version", "ro.crdroid.version", "ro.pixelexperience.version",
+     "ro.evolution.version", "ro.build.display.id", "ro.build.id"]
+      .map(prop).find(Boolean) || "-";
+  const android = prop("ro.build.version.release");
+  const rom = romName + (android ? ` (Android ${android})` : "");
+
+  const soc = [prop("ro.soc.manufacturer"), prop("ro.soc.model")].filter(Boolean).join(" ");
+  const cpuHw = safe(
+    () => (fs.readFileSync("/proc/cpuinfo", "utf8").match(/^Hardware\s*:\s*(.+)$/m) || [])[1],
+    ""
+  );
+  const chipset =
+    CHIPSET_NAME || soc || cpuHw || prop("ro.board.platform") || prop("ro.hardware") || "-";
+
+  // Memori (RAM dan ZRAM/swap)
+  const mi = safe(() => fs.readFileSync("/proc/meminfo", "utf8"), "");
+  const mem = (k) => Number((mi.match(new RegExp("^" + k + ":\\s+(\\d+)", "m")) || [])[1] || 0) * 1024;
+  const ramTotal = mem("MemTotal");
+  const ramUsed = ramTotal - (mem("MemAvailable") || mem("MemFree") + mem("Buffers") + mem("Cached"));
+  const zTotal = mem("SwapTotal");
+  const zUsed = zTotal - mem("SwapFree");
+
+  // Storage internal dan SD card
+  const compact = (b) =>
+    b >= 1024 ** 3
+      ? (b / 1024 ** 3).toFixed(1).replace(/\.0$/, "") + "G"
+      : Math.round(b / 1024 ** 2) + "M";
+  const df = (p) => {
+    const s = fs.statfsSync(p);
+    const total = s.blocks * s.bsize;
+    const free = s.bavail * s.bsize;
+    const used = total - s.bfree * s.bsize;
+    return { total: compact(total), used: compact(used), free: compact(free) };
+  };
+  let st = safe(() => df("/data"), null) || safe(() => df(process.env.HOME), null)
+    || { total: "-", used: "-", free: "-" };
+  const sdId = safe(
+    () => fs.readdirSync("/storage").find((n) => /^[0-9A-F]{4}-[0-9A-F]{4}$/i.test(n)),
+    ""
+  );
+  const sdInfo = sdId ? safe(() => df("/storage/" + sdId), null) : null;
+  const sd = sdInfo
+    ? `Total : ${sdInfo.total}\nUsed : ${sdInfo.used}\nFree : ${sdInfo.free}`
+    : "N/A";
+
+  // Uptime (termasuk tidur) dan deep sleep (selisih waktu boot dengan waktu aktif)
+  const boot = Number(
+    safe(() => fs.readFileSync("/proc/uptime", "utf8").split(" ")[0], os.uptime())
+  );
+  const awake = Number(process.hrtime.bigint() / 1000000000n);
+
+  return `💻 *System Info*
+
+📱 Device : ${device}
+🎨 ROM : ${rom}
+⚙️ Chipset : ${chipset}
+🐧 Kernel : ${os.release()}
+
+🧠 *Memory*
+RAM : ${size(ramUsed)} / ${size(ramTotal)}
+ZRAM : ${zTotal ? `${size(zUsed)} / ${size(zTotal)}` : "N/A"}
+
+💾 *Storage*
+Total : ${st.total}
+Used : ${st.used}
+Free : ${st.free}
+
+💳 *SD Card*
+${sd}
+
+⏱️ *Device*
+Uptime : ${dur(boot)}
+Deep Sleep : ${dur(boot - awake)}`;
+}
+
+function getBattery() {
+  const b = JSON.parse(run("termux-battery-status"));
+  const L = {
+    status: {
+      CHARGING: "Mengisi daya ⚡",
+      DISCHARGING: "Memakai baterai",
+      FULL: "Penuh",
+      NOT_CHARGING: "Tidak mengisi",
+      UNKNOWN: "Tidak diketahui",
+    },
+    health: {
+      GOOD: "Bagus",
+      OVERHEAT: "Overheat 🔥",
+      DEAD: "Rusak",
+      OVER_VOLTAGE: "Tegangan berlebih",
+      COLD: "Terlalu dingin 🥶",
+      UNSPECIFIED_FAILURE: "Gagal (tidak spesifik)",
+      UNKNOWN: "Tidak diketahui",
+    },
+    plugged: {
+      UNPLUGGED: "Tidak dicolok",
+      PLUGGED_AC: "Charger (AC)",
+      PLUGGED_USB: "USB",
+      PLUGGED_WIRELESS: "Wireless",
+    },
+  };
+  const pct = b.percentage ?? 0;
+  const filled = Math.max(0, Math.min(10, Math.round(pct / 10)));
+  const bar = "█".repeat(filled) + "░".repeat(10 - filled);
+  const raw = Math.abs(b.current ?? 0);
+  const mA = raw > 20000 ? raw / 1000 : raw;
+  const volt = (b.voltage ?? 0) / 1000;
+  const watt = ((volt * mA) / 1000).toFixed(2);
+
+  return `🔋 *DETAIL BATERAI*
+
+${bar} ${pct}%
+⚡ Status: ${L.status[b.status] || b.status}
+🔌 Sumber: ${L.plugged[b.plugged] || b.plugged}
+❤️ Kesehatan: ${L.health[b.health] || b.health}
+🌡️ Suhu: ${b.temperature}°C
+🔧 Tegangan: ${volt.toFixed(3)} V
+〽️ Arus: ${Math.round(mA)} mA (±${watt} W)
+🧪 Teknologi: ${b.technology || "-"}
+📊 Level: ${b.level}/${b.scale}`;
+}
+
+// ---------- Stiker ----------
+let stickerBusy = false;
+async function makeSticker(c) {
+  if (stickerBusy) throw new Error("Lagi memproses stiker lain, coba lagi sebentar");
+  stickerBusy = true;
+  try {
+    await makeStickerInner(c);
+  } finally {
+    stickerBusy = false;
+  }
+}
+
+async function makeStickerInner({ sock, msg, content, jid }) {
+  let target = { key: msg.key, message: content };
+  const ctx = content.extendedTextMessage?.contextInfo;
+  if (ctx?.quotedMessage) {
+    target = {
+      key: { remoteJid: jid, id: ctx.stanzaId, participant: ctx.participant },
+      message: unwrap(ctx.quotedMessage),
+    };
+  }
+  const m = target.message;
+  const isVideo = !!m?.videoMessage;
+  const isImage = !!m?.imageMessage;
+  if (!isImage && !isVideo) {
+    throw new Error("Kirim gambar/video dengan caption !s, atau reply gambar/video dengan !s");
+  }
+
+  const size = Number(m.videoMessage?.fileLength || m.imageMessage?.fileLength || 0);
+  if (size > 10 * 1024 * 1024) {
+    throw new Error("File terlalu besar (maksimal 10 MB)");
+  }
+
+  const buf = await downloadMediaMessage(target, "buffer", {}, {
+    logger: pino({ level: "silent" }),
+    reuploadRequest: sock.updateMediaMessage,
+  });
+
+  const id = Date.now() + "-" + Math.random().toString(36).slice(2, 7);
+  const inp = path.join(os.tmpdir(), `stk-${id}.${isVideo ? "mp4" : "jpg"}`);
+  const out = path.join(os.tmpdir(), `stk-${id}.webp`);
+  fs.writeFileSync(inp, buf);
+
+  try {
+    const scale =
+      "scale=512:512:force_original_aspect_ratio=decrease,format=rgba,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=#00000000";
+    // Video dibuat ringan dulu (HP lambat). Kalau hasilnya kebesaran, coba lagi lebih kecil.
+    const tiers = isVideo
+      ? [{ t: 5, fps: 10, q: 45 }, { t: 4, fps: 8, q: 30 }]
+      : [{ q: 75 }];
+    const MAX_BYTES = 900 * 1024;
+    let ok = false;
+    for (const tier of tiers) {
+      const args = isVideo
+        ? ["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-t", String(tier.t), "-i", inp,
+           "-an", "-vf", `fps=${tier.fps},${scale}`, "-vcodec", "libwebp",
+           "-q:v", String(tier.q), "-compression_level", "2", "-loop", "0", out]
+        : ["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", inp, "-an",
+           "-vf", scale, "-vcodec", "libwebp", "-q:v", String(tier.q), "-compression_level", "4", out];
+      try {
+        await execFileP("ffmpeg", args, { timeout: 180000 });
+      } catch (e) {
+        console.error("ffmpeg error:", String(e.stderr || e.message).slice(-500));
+        if (e.killed) throw new Error("Konversi kelamaan (HP lambat). Coba video yang lebih pendek");
+        const detail = String(e.stderr || e.message || "").trim().split("\n").pop();
+        throw new Error("Konversi stiker gagal: " + detail.slice(0, 120));
+      }
+      if (!isVideo || fs.statSync(out).size <= MAX_BYTES) { ok = true; break; }
+    }
+    if (!ok) throw new Error("Stikernya kebesaran. Coba video yang lebih pendek atau lebih simpel");
+    await sock.sendMessage(jid, { sticker: fs.readFileSync(out) }, { quoted: msg });
+  } finally {
+    for (const f of [inp, out]) fs.rmSync(f, { force: true });
+  }
+}
+
+// ---------- Terminal owner ----------
+async function runTerminal({ reply, react }, command) {
+  if (BLOCKED.test(command)) {
+    await react("🚫");
+    return reply("⛔ Command diblokir demi keamanan.");
+  }
+  await react("🕒");
+  exec(
+    command,
+    { cwd: process.env.HOME, timeout: 30000, maxBuffer: 1024 * 1024 },
+    async (err, stdout, stderr) => {
+      let out = ((stdout || "") + (stderr || "")).trim() || "(tanpa output)";
+      if (out.length > 3500) out = out.slice(0, 3500) + "\n...[dipotong]";
+      const note = err?.killed
+        ? "\n⏱️ Timeout 30 detik, dihentikan."
+        : err
+        ? `\n❌ Exit code: ${err.code}`
+        : "";
+      await reply("```" + out + "```" + note);
+      await react(err ? "❌" : "👍");
+    }
+  );
+}
+
+// ---------- Video downloader (yt-dlp) ----------
+// DL_PUBLIC = false -> hanya admin terdaftar. true -> semua orang boleh pakai !dl
+const DL_PUBLIC = true;
+const DL_HOSTS = ["youtube.com", "youtu.be", "tiktok.com"]; // termasuk subdomain
+const MAX_DL_MB = 60;
+let dlBusy = false;
+
+function pickUrl(s) {
+  const m = (s || "").match(/https?:\/\/[^\s<>"']+/i);
+  if (!m) return null;
+  let u;
+  try { u = new URL(m[0]); } catch { return null; }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+  const host = u.hostname.toLowerCase();
+  return DL_HOSTS.some((h) => host === h || host.endsWith("." + h)) ? u : null;
+}
+
+async function downloadVideo(c) {
+  const q = c.content.extendedTextMessage?.contextInfo?.quotedMessage;
+  const quotedText = q?.conversation || q?.extendedTextMessage?.text || "";
+  const u = pickUrl(c.args) || pickUrl(quotedText);
+  if (!u) {
+    throw new Error("Kirim link YouTube atau TikTok. Contoh: !dl https://vt.tiktok.com/xxxx");
+  }
+  if (dlBusy) throw new Error("Lagi ada download lain, coba lagi sebentar");
+  dlBusy = true;
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dl-"));
+  try {
+    const isTikTok = u.hostname.toLowerCase().endsWith("tiktok.com");
+    // TikTok: hindari format "download" (itu yang ada watermark-nya)
+    const fmt = isTikTok
+      ? "best[format_id!=download]/best"
+      : "bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/b[height<=720]/b";
+    const args = [
+      "--no-playlist", "--no-warnings", "--restrict-filenames",
+      "--socket-timeout", "20", "--retries", "3",
+      "--max-filesize", `${MAX_DL_MB}M`,
+      "--js-runtimes", "node",
+      "-f", fmt,
+      "--merge-output-format", "mp4",
+      "-o", path.join(dir, "%(id)s.%(ext)s"),
+      u.href,
+    ];
+    try {
+      await execFileP("yt-dlp", args, { timeout: 180000, maxBuffer: 5 * 1024 * 1024 });
+    } catch (e) {
+      const err = String(e.stderr || e.message || "").trim();
+      console.error("yt-dlp error:", err.slice(-600));
+      if (e.code === "ENOENT") throw new Error("yt-dlp belum terpasang di Termux");
+      if (/larger than max-filesize|File is larger/i.test(err)) {
+        throw new Error(`Videonya lebih dari ${MAX_DL_MB} MB`);
+      }
+      if (/private|login|sign in|age/i.test(err)) {
+        throw new Error("Videonya privat atau butuh login");
+      }
+      throw new Error("Download gagal. Coba lagi, atau update yt-dlp di Termux");
+    }
+
+    const file = fs.readdirSync(dir).find((f) => /\.(mp4|mkv|webm|mov)$/i.test(f));
+    if (!file) throw new Error("File hasil download nggak ketemu");
+    const full = path.join(dir, file);
+    const sizeMb = fs.statSync(full).size / 1024 / 1024;
+    if (sizeMb > MAX_DL_MB) throw new Error(`Videonya lebih dari ${MAX_DL_MB} MB`);
+
+    const media = /\.mp4$/i.test(file)
+      ? { video: { url: full }, mimetype: "video/mp4", caption: "✅ Berhasil" }
+      : { document: { url: full }, mimetype: "video/" + path.extname(file).slice(1), fileName: file };
+    await c.sock.sendMessage(c.jid, media, { quoted: c.msg });
+  } finally {
+    dlBusy = false;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// ---------- Daftar command ----------
+const COMMANDS = [
+  {
+    names: ["ping"],
+    desc: "tes bot hidup",
+    run: (c) => c.reply("pong!"),
+  },
+  {
+    names: ["!menu", "!help"],
+    desc: "tampilkan menu",
+    run: (c) => c.reply(buildMenu()),
+  },
+  {
+    names: ["!waktu"],
+    desc: "jam dan tanggal",
+    run: (c) => {
+      const now = new Date().toLocaleString("id-ID", { timeZone: "Asia/Jakarta" });
+      return c.reply("🕒 " + now + " WIB");
+    },
+  },
+  {
+    names: ["!dl", "!download"],
+    label: "!dl <link>",
+    args: true,
+    adminOnly: !DL_PUBLIC,
+    cooldown: 60000,
+    desc: "download video YouTube/TikTok (TikTok tanpa watermark)",
+    run: (c) => downloadVideo(c),
+  },
+  {
+    names: ["!s", "!stiker", "!sticker"],
+    cooldown: 15000,
+    desc: "buat stiker (kirim/reply gambar atau video)",
+    run: (c) => makeSticker(c),
+  },
+  {
+    names: ["!adminm"],
+    label: "!adminM",
+    owner: true,
+    desc: "tampilkan panel ini",
+    run: (c) => c.reply(buildAdminMenu()),
+  },
+  {
+    names: ["!status"],
+    owner: true,
+    desc: "info sistem perangkat (device, RAM, storage, uptime)",
+    run: (c) => c.reply(getStatus()),
+  },
+  {
+    names: ["!baterai"],
+    owner: true,
+    desc: "detail baterai lengkap",
+    run: (c) => c.reply(getBattery()),
+  },
+  {
+    names: ["!ip"],
+    owner: true,
+    desc: "IP lokal HP",
+    run: (c) => {
+      const w = JSON.parse(run("termux-wifi-connectioninfo"));
+      return c.reply("🌐 " + (w.ip || "-"));
+    },
+  },
+  {
+    names: ["!restart"],
+    owner: true,
+    main: true,
+    desc: "restart bot",
+    run: async (c) => {
+      await c.reply("♻️ Restart bot...");
+      setTimeout(() => process.exit(0), 1000);
+    },
+  },
+];
+
+const lineOf = (x) => `• ${x.label || x.names[0]} : ${x.desc}`;
+
+function buildMenu() {
+  const umum = COMMANDS.filter((x) => !x.owner && !x.adminOnly).map(lineOf);
+  return `🤖 *MENU BOT*\n\n${umum.join("\n")}\n\n🔒 _Menu admin: ketik !adminM_`;
+}
+
+function buildAdminMenu() {
+  const owner = COMMANDS.filter((x) => x.owner || x.adminOnly).map(lineOf);
+  owner.push("• $ perintah : jalanin command terminal");
+  return `🛡️ *PANEL OWNER*\n_Khusus admin terdaftar. Hasil dikirim lewat chat pribadi_\n\n${owner.join("\n")}`;
+}
+
+// ---------- Koneksi ----------
+async function start() {
+  const { state, saveCreds } = await useMultiFileAuthState("session");
+  const sock = makeWASocket({
+    auth: state,
+    logger: pino({ level: "silent" }),
+  });
+
+  sock.ev.on("creds.update", saveCreds);
+
+  // Pairing code (opsional): PAIR_NUMBER=628xxx node index.mjs
+  if (!state.creds.registered && process.env.PAIR_NUMBER) {
+    setTimeout(async () => {
+      try {
+        const code = await sock.requestPairingCode(process.env.PAIR_NUMBER);
+        console.log("Kode pairing:", code);
+      } catch (e) {
+        console.error("Gagal minta kode pairing:", e.message);
+      }
+    }, 3000);
+  }
+
+  sock.ev.on("connection.update", ({ connection, lastDisconnect, qr }) => {
+    if (qr) qrcode.generate(qr, { small: !process.env.QR_BIG });
+    if (connection === "close") {
+      const code = lastDisconnect?.error?.output?.statusCode;
+      console.log("Koneksi putus, kode:", code, lastDisconnect?.error?.message);
+      if (code !== DisconnectReason.loggedOut) setTimeout(start, 5000);
+      else console.log("Logged out. Hapus folder session lalu scan ulang.");
+    } else if (connection === "open") {
+      console.log("Bot nyambung! Akun:", sock.user?.id);
+    }
+  });
+
+  const cooldowns = new Map();
+
+  sock.ev.on("messages.upsert", async ({ messages, type }) => {
+    if (type !== "notify") return;
+    const msg = messages[0];
+    if (!msg?.message) return;
+
+    // abaikan pesan lama
+    const ts =
+      typeof msg.messageTimestamp === "number"
+        ? msg.messageTimestamp
+        : msg.messageTimestamp?.toNumber?.() ?? 0;
+    if (ts && Date.now() / 1000 - ts > 120) return;
+
+    const content = unwrap(msg.message);
+    if (!content) return;
+    const jid = msg.key.remoteJid;
+    if (!jid || jid === "status@broadcast" || jid.endsWith("@newsletter")) return;
+
+    const fromMe = !!msg.key.fromMe;
+    // Pesan dari akun sendiri (fromMe) = pemilik bot (ADMINS[0]).
+    const sender = fromMe ? ADMINS[0] : msg.key.participant || jid;
+    const isAdmin = isAdminId(sender);
+    const isMain = sender === ADMINS[0];
+    const isGroup = jid.endsWith("@g.us");
+
+    const text =
+      content.conversation ||
+      content.extendedTextMessage?.text ||
+      content.imageMessage?.caption ||
+      content.videoMessage?.caption ||
+      "";
+    const raw = text.trim();
+    if (!raw) return;
+
+    // Terminal: "$ perintah" atau "!sh perintah" (hanya pemilik bot)
+    const sh = raw.match(/^(?:\$|!sh)\s+([\s\S]+)$/i);
+    if (sh && !isMain) return; // selain pemilik: diabaikan diam-diam
+    const first = raw.split(/\s+/)[0].toLowerCase();
+    const entry = sh
+      ? null
+      : COMMANDS.find(
+          (x) => x.names.includes(raw.toLowerCase()) || (x.args && x.names.includes(first))
+        );
+    if (!sh && !entry) return;
+    const args = entry?.args ? raw.slice(first.length).trim() : "";
+
+    const react = (emoji) =>
+      sock
+        .sendMessage(jid, { react: { text: emoji, key: msg.key } })
+        .catch(() => {});
+    const replyTo = (to, t) =>
+      sock.sendMessage(to, { text: t }, to === jid ? { quoted: msg } : undefined);
+
+    // Anti-spam untuk pengguna biasa (admin bebas)
+    if (!isAdmin) {
+      const now = Date.now();
+      const last = cooldowns.get(sender) || 0;
+      if (now - last < (entry?.cooldown ?? 4000)) return;
+      cooldowns.set(sender, now);
+      if (cooldowns.size > 500) cooldowns.clear();
+    }
+
+    // Cek hak akses
+    const needAdmin = !!sh || !!entry.owner || !!entry.adminOnly;
+    const needMain = !!sh || !!entry.main;
+    if (needAdmin && !isAdmin) {
+      console.log("Ditolak (bukan admin):", sender, "|", raw.slice(0, 30));
+      await react("🚫");
+      return replyTo(jid, "🔒 Fitur ini khusus admin terdaftar.");
+    }
+    if (needMain && !isMain) {
+      console.log("Ditolak (bukan pemilik):", sender, "|", raw.slice(0, 30));
+      await react("🚫");
+      return replyTo(jid, "🔒 Fitur ini khusus pemilik bot.");
+    }
+
+    // Fitur admin: hasil tidak boleh bocor ke orang lain.
+    // Pemilik di chat orang lain -> hasil ke chat sendiri.
+    // Admin lain di grup -> hasil lewat chat pribadi.
+    const sensitive = !!sh || !!entry.owner;
+    const selfJid = bare(sock.user?.id) || ADMINS[0];
+    const selfIds = [ADMINS[0], selfJid, bare(sock.user?.lid)].filter(Boolean);
+    const isSelf = selfIds.includes(bare(jid));
+    let outJid = jid;
+    if (sensitive) {
+      if (fromMe) outJid = isSelf ? jid : selfJid;
+      else if (isGroup) outJid = sender;
+    }
+    const reply = (t) => replyTo(outJid, t);
+    const c = { sock, msg, content, jid, sender, text, args, reply, react };
+
+    console.log("Command:", raw.slice(0, 60), "| dari:", sender, "| chat:", jid, "| hasil ke:", outJid);
+
+    if (sh) {
+      await runTerminal(c, sh[1].trim());
+      return;
+    }
+
+    await react("🕒");
+    try {
+      await entry.run(c);
+      await react("👍");
+    } catch (e) {
+      console.error("Error command:", e);
+      await react("❌");
+      await reply("Gagal: " + e.message);
+    }
+  });
+}
+
+start();
