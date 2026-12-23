@@ -97,7 +97,6 @@ pip install -U yt-dlp yt-dlp-ejs
 | `ENOTFOUND web.whatsapp.com` | Internet atau DNS HP bermasalah, nyambung sendiri setelah pulih |
 | `Logged out` di log | Hapus folder `session`, lalu tautkan ulang |
 
-## Lisensi
 ## License
 
 Copyright (c) 2026 kane404-dotcom. All Rights Reserved.
