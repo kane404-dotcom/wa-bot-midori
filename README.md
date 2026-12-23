@@ -98,5 +98,6 @@ pip install -U yt-dlp yt-dlp-ejs
 | `Logged out` di log | Hapus folder `session`, lalu tautkan ulang |
 
 ## Lisensi
+Copyright (c) 2026 kane404-dotcom. All Rights Reserved.
 
-MIT, lihat [LICENSE](LICENSE).
+Unauthorized copying, modification, distribution, or commercial use of this software and its associated files, via any medium, is strictly prohibited without prior written permission from the copyright holder.
