@@ -98,6 +98,14 @@ pip install -U yt-dlp yt-dlp-ejs
 | `Logged out` di log | Hapus folder `session`, lalu tautkan ulang |
 
 ## Lisensi
+## License
+
 Copyright (c) 2026 kane404-dotcom. All Rights Reserved.
 
-Unauthorized copying, modification, distribution, or commercial use of this software and its associated files, via any medium, is strictly prohibited without prior written permission from the copyright holder.
+This software is **free to use for the public**, including for personal and internal commercial operations, provided that proper credit is given to the original author (`kane404-dotcom`).
+
+However, you **must obtain prior written permission** from the copyright holder (`kane404-dotcom`) before doing any of the following:
+1. **Modifying**, altering, or creating derivative works from the source code.
+2. **Creating public forks**, redistributing, or republishing this code.
+3. **Selling** or reselling the source code or any modified version of this bot to third parties.
+
