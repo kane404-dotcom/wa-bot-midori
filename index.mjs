@@ -566,7 +566,17 @@ const COMMANDS = [
   {
     names: ["!menu", "!help"],
     desc: "tampilkan menu",
-    run: (c) => c.reply(buildMenu()),
+    run: (c) => {
+      const bannerPath = path.join(process.cwd(), "banner-midori.jpg");
+      if (fs.existsSync(bannerPath)) {
+        return c.sock.sendMessage(
+          c.jid,
+          { image: fs.readFileSync(bannerPath), caption: buildMenu() },
+          { quoted: c.msg }
+        );
+      }
+      return c.reply(buildMenu());
+    },
   },
   {
     names: ["!waktu"],
@@ -641,8 +651,12 @@ const COMMANDS = [
 const lineOf = (x) => `• ${x.label || x.names[0]} : ${x.desc}`;
 
 function buildMenu() {
-  const umum = COMMANDS.filter((x) => !x.owner && !x.adminOnly).map(lineOf);
-  return `🤖 *MENU BOT*\n\n${umum.join("\n")}\n\n🔒 _Menu admin: ketik !adminM_`;
+  return [
+    "╭─〔 *BOT MIDORI* 〕─╮\n│ • ping : tes bot\n│ • !menu : daftar menu\n│ • !waktu : jam & tanggal\n╰───────────────────╯",
+    "┌─「 *STICKER* 」\n│ • !s : stiker gambar/video\n│ • !ssound : stiker custom suara\n└───────────────────",
+    "┌─「 *DOWNLOADER* 」\n│ • !dl <link> : video YT/TikTok\n│ • !mp3 <link> : convert ke MP3\n└───────────────────",
+    "┌─「 *ADMIN* 」\n│ 🔒 _Ketik !adminM (menu admin)_\n└───────────────────",
+  ].join("\n\n");
 }
 
 function buildAdminMenu() {
