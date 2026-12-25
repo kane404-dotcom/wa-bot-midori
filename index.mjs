@@ -660,9 +660,11 @@ function buildMenu() {
 }
 
 function buildAdminMenu() {
-  const owner = COMMANDS.filter((x) => x.owner || x.adminOnly).map(lineOf);
-  owner.push("• $ perintah : jalanin command terminal");
-  return `🛡️ *PANEL OWNER*\n_Khusus admin terdaftar. Hasil dikirim lewat chat pribadi_\n\n${owner.join("\n")}`;
+  return [
+    "╭─〔 *PANEL OWNER* 〕─╮\n│ 🔒 _Khusus admin terdaftar_\n│ 📩 _Hasil dikirim ke chat pribadi_\n╰────────────────────╯",
+    "┌─「 *SYSTEM & DEVICE* 」\n│ • !status : info HP, RAM & storage\n│ • !baterai : detail baterai HP\n│ • !ip : cek IP lokal WiFi\n└────────────────────",
+    "┌─「 *CONTROL & TERMINAL* 」\n│ • !adminM : tampilkan panel ini\n│ • !restart : restart bot\n│ • $ <cmd> : terminal owner\n└────────────────────",
+  ].join("\n\n");
 }
 
 // ---------- Koneksi ----------
