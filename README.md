@@ -76,11 +76,9 @@ chmod +x ~/.termux/boot/start-bot.sh
 ## Memperbarui
 
 ```bash
-cd ~/wa-bot-midori
-git pull
-npm install
-pip install -U yt-dlp yt-dlp-ejs
-
+cd ~/bot-wa-midori && git pull origin main && npm install && node index.mjs
+                                or use 
+cd ~/bot-wa-midori && git pull origin main && npm install && node index.mjs
 ```
 
 ## Catatan penting
