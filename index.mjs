@@ -229,8 +229,8 @@ async function makeStickerInner({ sock, msg, content, jid }) {
   }
 
   const size = Number(m.videoMessage?.fileLength || m.imageMessage?.fileLength || 0);
-  if (size > 15 * 1024 * 1024) {
-    throw new Error("File terlalu besar (maksimal 15 MB)");
+  if (size > 200 * 1024 * 1024) {
+    throw new Error("File terlalu besar (maksimal 200 MB)");
   }
 
   const buf = await downloadMediaMessage(target, "buffer", {}, {
@@ -259,13 +259,11 @@ async function makeStickerInner({ sock, msg, content, jid }) {
     for (const tier of tiers) {
       const scale = `scale=${tier.dim}:${tier.dim}:force_original_aspect_ratio=decrease,format=rgba,pad=${tier.dim}:${tier.dim}:(ow-iw)/2:(oh-ih)/2:color=#00000000`;
       const args = isVideo
-        ? ["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", inp,
-           "-an", "-vf", `fps=${tier.fps},${scale}`, "-vcodec", "libwebp",
+        ? ["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-t", "30", "-i", inp, "-an", "-vf", `fps=${tier.fps},${scale}`, "-vcodec", "libwebp",
            "-q:v", String(tier.q), "-compression_level", "3", "-loop", "0", out]
-        : ["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", inp, "-an",
-           "-vf", scale, "-vcodec", "libwebp", "-q:v", String(tier.q), "-compression_level", "4", out];
+        : ["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-t", "30", "-i", inp, "-an", "-vf", scale, "-vcodec", "libwebp", "-q:v", String(tier.q), "-compression_level", "4", out];
       try {
-        await execFileP("ffmpeg", args, { timeout: 180000 });
+        await execFileP("ffmpeg", args, { timeout: 600000 });
       } catch (e) {
         console.error("ffmpeg error:", String(e.stderr || e.message).slice(-500));
         if (e.killed) throw new Error("Konversi kelamaan (HP lambat). Coba video yang lebih pendek");
@@ -284,8 +282,7 @@ async function makeStickerInner({ sock, msg, content, jid }) {
       try {
         await execFileP(
           "ffmpeg",
-          ["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-t", "30", "-i", inp,
-           "-vn", "-c:a", "libopus", "-b:a", "48k", outSound],
+          ["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-t", "30", "-i", inp, "-vn", "-c:a", "libopus", "-b:a", "48k", outSound],
           { timeout: 120000 }
         );
         if (fs.existsSync(outSound) && fs.statSync(outSound).size > 500 && fs.statSync(outSound).size <= 1024 * 1024) {
@@ -299,6 +296,116 @@ async function makeStickerInner({ sock, msg, content, jid }) {
     await sock.sendMessage(jid, msgPayload, { quoted: msg });
   } finally {
     for (const f of [inp, out, outSound]) fs.rmSync(f, { force: true });
+  }
+}
+
+
+// ---------- Custom Suara Stiker ----------
+async function makeCustomSoundSticker({ sock, msg, content, jid }) {
+  if (stickerBusy) throw new Error("Lagi memproses stiker lain, coba lagi sebentar");
+  stickerBusy = true;
+  try {
+    const ctx = content.extendedTextMessage?.contextInfo;
+    const quoted = ctx?.quotedMessage ? unwrap(ctx.quotedMessage) : null;
+    const qTarget = quoted
+      ? { key: { remoteJid: jid, id: ctx.stanzaId, participant: ctx.participant }, message: quoted }
+      : null;
+
+    let visualTarget = null;
+    let audioTarget = null;
+
+    if (content.imageMessage || content.videoMessage) {
+      visualTarget = { key: msg.key, message: content };
+      if (quoted?.audioMessage || quoted?.videoMessage) audioTarget = qTarget;
+    } else if (content.audioMessage) {
+      audioTarget = { key: msg.key, message: content };
+      if (quoted?.imageMessage || quoted?.videoMessage || quoted?.stickerMessage) visualTarget = qTarget;
+    } else if (quoted) {
+      if (quoted.imageMessage || quoted.videoMessage || quoted.stickerMessage) visualTarget = qTarget;
+      if (quoted.audioMessage) audioTarget = qTarget;
+    }
+
+    if (!visualTarget || !audioTarget) {
+      throw new Error("Kirim gambar/video dengan caption !ssound sambil reply audio/VN (atau kirim audio/VN caption !ssound sambil reply gambar/video/stiker)");
+    }
+
+    const vm = visualTarget.message;
+    const am = audioTarget.message;
+    const vSize = Number(vm.videoMessage?.fileLength || vm.imageMessage?.fileLength || vm.stickerMessage?.fileLength || 0);
+    const aSize = Number(am.audioMessage?.fileLength || am.videoMessage?.fileLength || 0);
+    if (vSize > 200 * 1024 * 1024 || aSize > 200 * 1024 * 1024) {
+      throw new Error("File terlalu besar (maksimal 200 MB)");
+    }
+
+    const isVideo = !!vm.videoMessage;
+    const isSticker = !!vm.stickerMessage;
+    const vBuf = await downloadMediaMessage(visualTarget, "buffer", {}, {
+      logger: pino({ level: "silent" }),
+      reuploadRequest: sock.updateMediaMessage,
+    });
+    const aBuf = await downloadMediaMessage(audioTarget, "buffer", {}, {
+      logger: pino({ level: "silent" }),
+      reuploadRequest: sock.updateMediaMessage,
+    });
+
+    const id = Date.now() + "-" + Math.random().toString(36).slice(2, 7);
+    const ext = isSticker ? "webp" : isVideo ? "mp4" : "jpg";
+    const inVis = path.join(os.tmpdir(), `cvis-${id}.${ext}`);
+    const inAud = path.join(os.tmpdir(), `caud-${id}.bin`);
+    const out = path.join(os.tmpdir(), `cout-${id}.webp`);
+    const outSound = path.join(os.tmpdir(), `csnd-${id}.ogg`);
+    fs.writeFileSync(inVis, vBuf);
+    fs.writeFileSync(inAud, aBuf);
+
+    try {
+      await execFileP(
+        "ffmpeg",
+        ["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-t", "30", "-i", inAud,
+         "-vn", "-c:a", "libopus", "-ar", "48000", "-ac", "1", "-b:a", "32k", outSound],
+        { timeout: 600000 }
+      );
+      if (!fs.existsSync(outSound) || fs.statSync(outSound).size <= 500 || fs.statSync(outSound).size > 1024 * 1024) {
+        throw new Error("Gagal memproses file audio atau ukuran audio > 1 MB");
+      }
+
+      const msgPayload = { sound: fs.readFileSync(outSound) };
+      if (isSticker) {
+        msgPayload.sticker = vBuf;
+        if (vm.stickerMessage?.isAnimated) msgPayload.isAnimated = true;
+      } else {
+        const tiers = isVideo
+          ? [
+              { fps: 10, dim: 320, q: 40 },
+              { fps: 8, dim: 280, q: 30 },
+              { fps: 6, dim: 220, q: 20 },
+              { fps: 5, dim: 180, q: 15 },
+            ]
+          : [{ fps: 0, dim: 512, q: 75 }];
+        const MAX_BYTES = 980 * 1024;
+        let ok = false;
+
+        for (const tier of tiers) {
+          const scale = `scale=${tier.dim}:${tier.dim}:force_original_aspect_ratio=decrease,format=rgba,pad=${tier.dim}:${tier.dim}:(ow-iw)/2:(oh-ih)/2:color=#00000000`;
+          const args = isVideo
+            ? ["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-t", "30", "-i", inVis,
+               "-an", "-vf", `fps=${tier.fps},${scale}`, "-vcodec", "libwebp",
+               "-q:v", String(tier.q), "-compression_level", "3", "-loop", "0", out]
+            : ["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", inVis, "-an",
+               "-vf", scale, "-vcodec", "libwebp", "-q:v", String(tier.q), "-compression_level", "4", out];
+          await execFileP("ffmpeg", args, { timeout: 600000 });
+          if (!isVideo || fs.statSync(out).size <= MAX_BYTES) { ok = true; break; }
+        }
+        if (!ok) throw new Error("Video terlalu panjang/besar sehingga stiker tetap >1MB");
+        msgPayload.sticker = fs.readFileSync(out);
+        if (isVideo) msgPayload.isAnimated = true;
+      }
+
+      await sock.sendMessage(jid, msgPayload, { quoted: msg });
+    } finally {
+      for (const f of [inVis, inAud, out, outSound]) fs.rmSync(f, { force: true });
+    }
+  } finally {
+    stickerBusy = false;
   }
 }
 
@@ -371,7 +478,7 @@ async function downloadVideo(c) {
       u.href,
     ];
     try {
-      await execFileP("yt-dlp", args, { timeout: 180000, maxBuffer: 5 * 1024 * 1024 });
+      await execFileP("yt-dlp", args, { timeout: 600000, maxBuffer: 5 * 1024 * 1024 });
     } catch (e) {
       const err = String(e.stderr || e.message || "").trim();
       console.error("yt-dlp error:", err.slice(-600));
@@ -432,11 +539,11 @@ async function downloadAudio(c) {
       const inp = path.join(dir, "in.bin");
       mp3Path = path.join(dir, "out.mp3");
       fs.writeFileSync(inp, buf);
-      await execFileP("ffmpeg", ["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", inp, "-vn", "-acodec", "libmp3lame", "-b:a", "128k", mp3Path], { timeout: 180000 });
+      await execFileP("ffmpeg", ["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-t", "30", "-i", inp, "-vn", "-acodec", "libmp3lame", "-b:a", "128k", mp3Path], { timeout: 600000 });
       title = "converted-audio";
     } else {
       const args = ["--no-playlist", "--no-warnings", "--restrict-filenames", "--socket-timeout", "20", "--retries", "3", "--max-filesize", MAX_DL_MB + "M", "--js-runtimes", "node", "-x", "--audio-format", "mp3", "--audio-quality", "128K", "-o", path.join(dir, "%(title).60s-%(id)s.%(ext)s"), url.href];
-      await execFileP("yt-dlp", args, { timeout: 180000, maxBuffer: 5 * 1024 * 1024 });
+      await execFileP("yt-dlp", args, { timeout: 600000, maxBuffer: 5 * 1024 * 1024 });
       const file = fs.readdirSync(dir).find((f) => /\.mp3$/i.test(f));
       if (!file) throw new Error("File MP3 hasil convert tidak ketemu");
       mp3Path = path.join(dir, file);
@@ -484,6 +591,12 @@ const COMMANDS = [
     cooldown: 15000,
     desc: "buat stiker (kirim/reply gambar atau video)",
     run: (c) => makeSticker(c),
+  },
+  {
+    names: ["!ssound", "!stikersuara"],
+    cooldown: 15000,
+    desc: "buat stiker dengan custom suara (kirim gambar/video + reply audio/VN)",
+    run: (c) => makeCustomSoundSticker(c),
   },
   {
     names: ["!adminm"],
