@@ -653,7 +653,7 @@ const lineOf = (x) => `• ${x.label || x.names[0]} : ${x.desc}`;
 function buildMenu() {
   return [
     "╭─〔 *BOT MIDORI* 〕─╮\n│ • ping : tes bot\n│ • !menu : daftar menu\n│ • !waktu : jam & tanggal\n╰───────────────────╯",
-    "┌─「 *STICKER* 」\n│ • !s : stiker gambar/video\n│ • !ssound : stiker custom suara\n└───────────────────",
+    "┌─「 *STICKER* 」\n│ • !s : stiker gambar/video\n│ • !ssound : custom suara stiker\n└───────────────────",
     "┌─「 *DOWNLOADER* 」\n│ • !dl <link> : video YT/TikTok\n│ • !mp3 <link> : convert ke MP3\n└───────────────────",
     "┌─「 *ADMIN* 」\n│ 🔒 _Ketik !adminM (menu admin)_\n└───────────────────",
   ].join("\n\n");

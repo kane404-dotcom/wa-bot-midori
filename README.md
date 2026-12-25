@@ -11,6 +11,7 @@ Bot WhatsApp ringan yang jalan di **Termux** (Android), dibuat dengan [Baileys](
 | `!waktu` | semua | Jam dan tanggal (WIB) |
 | `!dl <link>` | semua | Download video YouTube atau TikTok (TikTok tanpa watermark) |
 | `!s` | semua | Gambar atau video jadi stiker (caption `!s`, atau reply medianya) |
+| `!ssound` | semua | custom suara stiker (caption `!sssound`, atau reply medianya) |
 | `!adminM` | admin | Panel admin |
 | `!status` | admin | Status perangkat (baterai, WiFi, RAM, storage) |
 | `!baterai` | admin | Detail baterai |
@@ -79,6 +80,7 @@ cd ~/wa-bot-midori
 git pull
 npm install
 pip install -U yt-dlp yt-dlp-ejs
+
 ```
 
 ## Catatan penting
